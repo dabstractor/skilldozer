@@ -114,7 +114,8 @@ pi --skill "$(skilldozer writing/reddit)" --skill "$(skilldozer example)"
 # Resolve multiple tags at once (one absolute path per line, input order)
 skilldozer example writing/reddit
 
-# Human-readable catalog and substring search
+# List or search: TAG, NAME and DESCRIPTION on separate lines;
+# two blank lines separate entries. Descriptions wrap at your terminal edge.
 skilldozer --list
 skilldozer --search reddit            # matches tag / name / description / keywords / aliases / category
 
@@ -134,7 +135,7 @@ skilldozer --path                        # → /…/skills (stderr: found via si
 # Print paths relative to the skills directory instead of absolute
 skilldozer --relative example
 
-# Disable ANSI color even on a TTY (for --list / --search tables)
+# Disable ANSI color even on a TTY (for --list / --search records)
 skilldozer --no-color --list
 
 # Version is the git-describe value when built via ./install.sh; a plain 'go build' reports 'dev'
