@@ -37,12 +37,18 @@ complete -c skilldozer -l init        -d 'First-run setup: pick/create the skill
 # --link <dir> (§8.4): like --store/--init, its value is a directory; `-r` routes
 # the value slot to file/dir completion (the external skill dir to link in).
 complete -c skilldozer -l link        -d 'Link an external skill directory into the store' -r
+# --name <name> (§8.4): the symlink name a single-dir --link creates. Free text
+# (like --search): NO -r, so the global `-f` keeps the value slot file-free and
+# nothing is offered — the user picks the name.
+complete -c skilldozer -l name        -d 'Name the symlink a single-dir --link creates'
 # Multi-link directory completion (§8.4 / §14.1 rule 5): once `--link` has been
 # typed, EVERY following positional is a directory to link (not a tag). Fires at
 # every position after --link (the first position is handled by -r above).
 # `commandline -opc` = tokens up to (NOT including) the current token, so this is
 # false while typing --link itself and true once it is a completed word.
-complete -c skilldozer -n 'string match -q -- "--link" (commandline -opc)' \
+# The `not __fish_prev_arg_in --name` guard keeps --name's free-text value
+# slot from being hijacked by directory completion after a --link.
+complete -c skilldozer -n 'string match -q -- "--link" (commandline -opc); and not __fish_prev_arg_in --name' \
     -a '(__fish_complete_directories)' -d 'skill directory to link'
 complete -c skilldozer -l completions -d 'Emit the shell completion script for eval'
 # --search takes a free-text query, so NO completion is offered after it.
@@ -74,5 +80,5 @@ complete -c skilldozer -l shell -d 'Force a shell for completion' -x -a "bash zs
 # AND when --link has been seen (post-link positionals are dirs, not tags — §8.4
 # multi-link: the dir directive above owns those positions via mutual exclusion).
 # No subcommand guard: positionals are ALWAYS skills (decision 19).
-complete -c skilldozer -n 'not __fish_prev_arg_in --search; and not string match -q -- "--link" (commandline -opc)' \
+complete -c skilldozer -n 'not __fish_prev_arg_in --search --name; and not string match -q -- "--link" (commandline -opc)' \
     -a '(skilldozer --relative --all 2>/dev/null)' -d 'skill tag'

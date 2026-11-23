@@ -79,7 +79,7 @@ USAGE:
   skilldozer --search <query>
   skilldozer --check
   skilldozer --init [<dir>]
-  skilldozer --link <dir> [<dir>...]
+  skilldozer --link <dir> [<dir>...] [--name <name>]
   skilldozer --completions [--shell <name>]
   skilldozer --path
   skilldozer --help
@@ -97,6 +97,8 @@ EXAMPLES:
   skilldozer --init --store <dir>      # non-interactive first-run setup
   skilldozer --link ~/skills/my-tool   # link an external skill dir into the store (§8.4)
   skilldozer --link ~/skills/a ~/skills/b   # batch-link several at once (partial success)
+  skilldozer --link ~/skills/MySkill-2024 myskill  # positional name: 2nd arg not an existing dir names the link
+  skilldozer --link ~/skills/x --name myskill  # escape hatch: same, even when 'myskill' exists as a dir
   eval "$(skilldozer --completions)"   # load completions into your shell
 
 Help and --completions advertise long forms only; short aliases (-a, -l, -s, -f, -p, -h, -v)
@@ -109,7 +111,8 @@ OPTIONS:
   --search <q>, -s             Substring search over tag / name / description / keywords / aliases / category
   --check                      Validate every skill on disk (report OK / WARN / ERROR)
   --init [<dir>]               First-run setup: pick/create the skills store and write the config
-  --link <dir> [<dir>...]       Link one or more external skill directories into the store (one <store>/<name> symlink each; batch with partial success)
+  --link <dir> [<dir>...]       Link external skill dirs into the store (one <store>/<name> symlink each; batch with partial success). Two-argument form: a 2nd argument that is not an existing directory is the symlink NAME
+  --name <name>                 Name the link explicitly (one directory only; overrides the positional-name form)
   --store <dir>                Non-interactive store path for init
   --completions [--shell <name>]   Emit the shell completion script for eval (§14.6)
   --shell <bash|zsh|fish>      Force a shell for completion (else auto-detect)
@@ -178,6 +181,8 @@ type config struct {
 	linkTargets        []string // `--link <dir> [<dir>...]` dirs to link, in input order (next-token, =-form first value, + trailing positionals collected by collectingLink)
 	collectingLink     bool     // once --link has consumed a value, route all later positionals to linkTargets (not tags) — Decision 21 (§19): --link is the sole batch collector
 	linkMissingValue   bool     // --link / --link= (or only dashed followers) seen with NO path; run() rejects with exit 2 (mirrors storeMissingValue, Issue 2)
+	linkName           string   // `--link ... --name <name>` value: overrides the symlink name (default: basename of the single linked dir); order-independent, single-target only
+	nameMissingValue   bool     // --name was the LAST token (or its follower was dashed, or `--name=`) with nothing collected → run() exits 2 (mirrors the other value-taking flags)
 	tags               []string // positional <tag> args (PRD §6.1 `skilldozer <tag> [<tag>...]`); resolved in run
 	unknownFlag        string   // first unknown dashed token, "" if none (§6 header → exit 2)
 }
@@ -285,6 +290,15 @@ func parseArgs(args []string) config {
 					c.linkTargets = append(c.linkTargets, val)
 				} else {
 					c.linkMissingValue = true
+				}
+			case "--name":
+				// `--name=<name>`: override the symlink name for a single-target --link
+				// (the basename default). An EMPTY value (`--name=`) is a missing value →
+				// nameMissingValue (run() exits 2), mirroring `--link=`.
+				if val != "" {
+					c.linkName = val
+				} else {
+					c.nameMissingValue = true
 				}
 			case "--check":
 				c.check = true
@@ -441,6 +455,24 @@ func parseArgs(args []string) config {
 				i++
 			} else {
 				c.linkMissingValue = true
+			}
+		case "--name":
+			// `--link ... --name <name>`: override the symlink name (the basename
+			// default). No short form. Valid ONLY with exactly one --link target —
+			// enforced in run() as exit 2, so parsing stays ORDER-INDEPENDENT
+			// (`--name foo --link ~/x` ≡ `--link ~/x --name foo`). The value is consumed
+			// here (i++), so it never lands in linkTargets (collectingLink routing) nor
+			// c.tags. Dashed-follower guard mirrors --store/--link: a following token
+			// starting with '-' is NOT consumed as the name (a dashed follower is almost
+			// certainly a mistyped flag), it is a MISSING VALUE → nameMissingValue (run()
+			// exits 2 before any symlink is created). NOT affected by the `--` separator:
+			// a `--name` before `--` is this flag; after `--` every token is a positional
+			// (endOfOpts routing), so the two features never interact.
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				c.linkName = args[i+1]
+				i++
+			} else {
+				c.nameMissingValue = true
 			}
 		default:
 			// Positional <tag> (PRD §6.1 `skilldozer <tag> [<tag>...]`): a token that
@@ -629,6 +661,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if c.linkMissingValue || (c.link && len(c.linkTargets) == 0) {
 		fmt.Fprintln(stderr, "skilldozer: --link requires at least one path to a skill directory")
 		return 2
+	}
+	// --name presented without a usable value → exit 2 (same value-taking-flag
+	// rule as --store/--search/--shell/--link above; Issue 3, D4).
+	if c.nameMissingValue {
+		fmt.Fprintln(stderr, "skilldozer: --name requires a value")
+		return 2
+	}
+	// --name is a --link MODIFIER, so three usage mistakes are caught here —
+	// BEFORE exclusivityError and BEFORE runLink touches the store (no symlink
+	// is ever created, stdout stays empty):
+	//   a) --name without --link: meaningless as a standalone mode;
+	//   b) --name with more than one --link argument: --name DISABLES the
+	//      positional-name form (runLink step (0)) — every post---link positional
+	//      is then a directory — so >1 argument is a multi-dir batch a single
+	//      name cannot apply to;
+	//   c) an invalid --name value: not a single VISIBLE path component
+	//      (validLinkName — separators would escape the store, and discovery
+	//      SKIPS dot-entries, §7.1 Issue 6, so a hidden link would never resolve).
+	if c.linkName != "" {
+		if !c.link {
+			fmt.Fprintln(stderr, "skilldozer: --name requires --link")
+			return 2
+		}
+		if len(c.linkTargets) != 1 {
+			fmt.Fprintf(stderr, "skilldozer: --name applies to exactly one --link directory (got %d)\n", len(c.linkTargets))
+			return 2
+		}
+		if !validLinkName(c.linkName) {
+			fmt.Fprintf(stderr, "skilldozer: --name %q must be a single visible path component (no '/', no leading '.')\n", c.linkName)
+			return 2
+		}
 	}
 
 	// 4) Mode mutual exclusivity → exit 2 (PRD §6.3). Checked AFTER unknown-flag
@@ -1123,6 +1186,26 @@ func expandHome(p string) string {
 	return p
 }
 
+// validLinkName reports whether name can serve as a --link symlink name: a
+// single VISIBLE path component — non-empty, no '/' or '\\' (a separator would
+// either fail in os.Symlink or escape the store via <store>/../x), and no
+// leading '.' (discovery SKIPS dot-entries, §7.1 Issue 6, so a hidden link
+// would silently never resolve; this also rejects "." and ".."). One source
+// of truth for BOTH name spellings: the --name flag (validated in run()) and
+// the positional second --link argument (validated in runLink step (0)).
+func validLinkName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, `/\`) && !strings.HasPrefix(name, ".")
+}
+
+// isExistingDir reports whether path (already ~-expanded) names an existing
+// directory, following symlinks (os.Stat). It is runLink's positional-name
+// disambiguator: only an existing directory can be a second --link SOURCE —
+// a missing path or an existing file must be meant as the symlink NAME.
+func isExistingDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 // resolveStore is the I/O-bearing wrapper around chooseStore that run()'s init
 // dispatch (P1.M2.T2.S3) calls. It supplies the real dependencies — os.Getwd(),
 // config.DefaultStore(), the os.Stdin TTY check (stdinIsTerminal), and a bufio
@@ -1431,13 +1514,18 @@ func runInit(c config, stdout, stderr io.Writer) int {
 
 // runLink is the `skilldozer --link <dir> [<dir>...]` handler (PRD §8.4). run()'s dispatch
 // calls it when c.link is true (link is exclusive, so no other mode is active and no tags
-// are present). It resolves the store via §8.3 ONCE, then loops c.linkTargets in input
-// order: each target is absolutized, validated, and symlinked (<store>/<basename> → target)
-// independently. Partial success is the §8.4 contract — a failed target prints one stderr
-// line and the loop CONTINUES (valid links persist); exit 0 if all link, 1 if any fail.
-// stdout gets one link path per SUCCESS, in input order; mixed stdout/stderr is allowed.
-// The missing-value case (--link with no path) is handled earlier in run() as exit 2, so
-// c.linkTargets is guaranteed non-empty here.
+// are present). It first disambiguates the TWO-argument form (step (0): a second argument
+// that is not an existing directory is the symlink NAME for the first), resolves the
+// store via §8.3 ONCE, then loops the targets in input order: each target is absolutized,
+// validated, and symlinked (<store>/<name> → target)
+// independently — <name> is the target's basename, or the --name / positional override
+// when exactly ONE target remains (run()'s exit-2 checks guarantee c.linkName is set only
+// with one target; the positional form reduces two arguments to one in step (0)). Partial success is the §8.4 contract — a failed target prints one stderr
+// line and the loop CONTINUES (valid links persist); exit 0 if all link, 1 if any fail; 2
+// for the usage-level disambiguation errors (before the store is even resolved, so no
+// symlink is ever created). stdout gets one link path per SUCCESS, in input order; mixed
+// stdout/stderr is allowed. The missing-value case (--link with no path) is handled
+// earlier in run() as exit 2, so c.linkTargets is guaranteed non-empty here.
 //
 // This is the npm-link / pip-install -e idiom for skills: develop a skill anywhere on
 // disk, link it into the store, and it is immediately resolvable — no copy, single source
@@ -1445,6 +1533,33 @@ func runInit(c config, stdout, stderr io.Writer) int {
 // only through a symlink is discovered and reported under its on-disk link name"), so no
 // new discovery code is involved.
 func runLink(c config, stdout, stderr io.Writer) int {
+	// (0) Positional-name disambiguation — `skilldozer --link <dir> <name>`. With
+	//     EXACTLY two arguments and no --name flag, the second argument's role
+	//     is decided by the disk: an existing DIRECTORY is a second source to
+	//     batch-link; anything else is the NAME of the single symlink. A
+	//     directory is the only shape where both readings are live (it could be
+	//     a source, or a name the user wants despite the collision — the --name
+	//     escape hatch exists for exactly that). A MISSING path or an existing
+	//     FILE can only be meant as a name: a file is not a linkable source
+	//     (step (3a) requires a directory), so treating it as one would just
+	//     fail. Three or more arguments are ALWAYS all-dirs (never names), and
+	//     --name DISABLES this form entirely — with --name, every positional is
+	//     a directory (run() has already guaranteed len(c.linkTargets)==1 in
+	//     that case, so this branch cannot even fire). Done BEFORE skillsdir.Find
+	//     so a usage-level ambiguity exits 2 with no store resolution and no
+	//     symlink.
+	targets := c.linkTargets
+	nameOverride := c.linkName
+	if len(targets) == 2 && nameOverride == "" {
+		if p2 := targets[1]; !isExistingDir(expandHome(p2)) {
+			if !validLinkName(p2) {
+				fmt.Fprintf(stderr, "skilldozer: --link's second argument %q is neither an existing directory nor a valid name (no '/', no leading '.')\n", p2)
+				return 2
+			}
+			nameOverride = p2
+			targets = targets[:1]
+		}
+	}
 	// (1) Resolve the store ONCE (must be configured). Unconfigured ⇒ the one-line fix to
 	//     stderr, exit 1 (skillsdir.Find returns ErrNotFound / ErrConfiguredStoreMissing,
 	//     verbatim). Resolved before the loop so an unconfigured store fails BEFORE any target
@@ -1456,7 +1571,7 @@ func runLink(c config, stdout, stderr io.Writer) int {
 	}
 	storeAbs := filepath.Clean(store) // pre-compute once for the inside-store check
 	hadErr := false
-	for _, t := range c.linkTargets {
+	for _, t := range targets {
 		orig := t // the token the user typed — used in error messages (not the Abs path)
 		// (2) Absolutize the target: expand a leading "~"/"~/" to $HOME (expandHome) BEFORE
 		//     filepath.Abs (which does not expand "~"), so `--link ~/x` works — mirrors resolveStore.
@@ -1492,8 +1607,14 @@ func runLink(c config, stdout, stderr io.Writer) int {
 			hadErr = true
 			continue
 		}
-		// (4) Link name = basename of the target; link path = <store>/<name>.
+		// (4) Link name = the override (--name flag or the positional second
+		//     argument), else basename of the target; link path = <store>/<name>.
+		//     nameOverride is non-empty only when exactly ONE target remains,
+		//     so the override is unambiguous here.
 		name := filepath.Base(absTarget)
+		if nameOverride != "" {
+			name = nameOverride
+		}
 		linkPath := filepath.Join(store, name)
 		// (5) Conflict handling at the link path.
 		if li, lerr := os.Lstat(linkPath); lerr == nil {

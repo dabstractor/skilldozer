@@ -3586,12 +3586,19 @@ func TestRunLinkEqualsEmptyExits2(t *testing.T) {
 // success semantics: zero successes, two failures). stdout is empty (no link created).
 func TestRunLinkTrailingPositionalBecomesTargetExits1(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := run([]string{"--link", "/tmp/foo", "sometag"}, &out, &errOut)
+	// Under the two-argument grammar this is the positional-NAME form: "sometag"
+	// is the link NAME (it is not an existing directory relative to cwd) and the
+	// MISSING SOURCE fails validation → exit 1, stdout empty, nothing named
+	// "sometag" created.
+	code := run([]string{"--link", "/tmp/sd-no-such-dir-xyz", "sometag"}, &out, &errOut)
 	if code != 1 {
-		t.Fatalf("run(--link /tmp/foo sometag): code=%d; want 1 (both targets fail validation)", code)
+		t.Fatalf("run(--link /tmp/sd-no-such-dir-xyz sometag): code=%d; want 1 (source fails validation)", code)
 	}
 	if out.Len() != 0 {
 		t.Errorf("stdout=%q; want EMPTY", out.String())
+	}
+	if !strings.Contains(errOut.String(), "not an existing directory") {
+		t.Errorf("stderr=%q; want the missing source named", errOut.String())
 	}
 }
 
@@ -3971,6 +3978,295 @@ func TestRunLinkDashedFollowerExits2NoMutation(t *testing.T) {
 	}
 	if got, want := errOut.String(), "skilldozer: --link requires at least one path to a skill directory\n"; got != want {
 		t.Errorf("stderr=%q; want %q", got, want)
+	}
+}
+
+// --- --link --name (the flag form) ---
+
+// parseArgs: `--link d --name n` captures the name (value-taking) without
+// consuming/adding targets; the name never lands in linkTargets or tags.
+func TestParseArgsNameNextToken(t *testing.T) {
+	c := parseArgs([]string{"--link", "/tmp/sk", "--name", "foo"})
+	if c.linkName != "foo" {
+		t.Errorf("linkName=%q; want \"foo\"", c.linkName)
+	}
+	if len(c.linkTargets) != 1 || c.linkTargets[0] != "/tmp/sk" {
+		t.Errorf("linkTargets=%v; want [/tmp/sk] (the name is not a target)", c.linkTargets)
+	}
+	if len(c.tags) != 0 || c.nameMissingValue {
+		t.Errorf("tags=%v nameMissingValue=%v; want empty/false", c.tags, c.nameMissingValue)
+	}
+}
+
+// parseArgs: --name is order-independent (`--name n --link d` ≡ `--link d --name n`).
+func TestParseArgsNameOrderIndependent(t *testing.T) {
+	a := parseArgs([]string{"--link", "/tmp/sk", "--name", "foo"})
+	b := parseArgs([]string{"--name", "foo", "--link", "/tmp/sk"})
+	if a.linkName != b.linkName || a.linkName != "foo" || len(a.linkTargets) != 1 || a.linkTargets[0] != b.linkTargets[0] {
+		t.Errorf("order sensitivity: %+v vs %+v", a, b)
+	}
+}
+
+// parseArgs: `--name=n` '='-form mirrors --link=/--store=.
+func TestParseArgsNameEquals(t *testing.T) {
+	c := parseArgs([]string{"--link", "/tmp/sk", "--name=foo"})
+	if c.linkName != "foo" {
+		t.Errorf("linkName=%q; want \"foo\"", c.linkName)
+	}
+}
+
+// parseArgs: --name as the LAST token, with a dashed follower, or `--name=` →
+// nameMissingValue (run() exits 2), nothing consumed.
+func TestParseArgsNameNoValue(t *testing.T) {
+	for _, args := range [][]string{
+		{"--link", "/tmp/sk", "--name"},
+		{"--link", "/tmp/sk", "--name", "--check"},
+		{"--name="},
+	} {
+		c := parseArgs(args)
+		if !c.nameMissingValue {
+			t.Errorf("parseArgs(%v): nameMissingValue=false; want true", args)
+		}
+		if c.linkName != "" {
+			t.Errorf("parseArgs(%v): linkName=%q; want empty", args, c.linkName)
+		}
+	}
+}
+
+// run: `--link <dir> --name <name>` links at <store>/<name>; the basename is
+// NOT also linked; the tag resolves by the new name.
+func TestRunLinkNameFlagOverride(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "UglyName-2024")
+
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--link", ext, "--name", "pretty"}, &out, &errOut); code != 0 {
+		t.Fatalf("run(--link %s --name pretty): code=%d; stderr=%q", ext, code, errOut.String())
+	}
+	linkPath := filepath.Join(store, "pretty")
+	if got, want := out.String(), linkPath+"\n"; got != want {
+		t.Errorf("stdout=%q; want %q", got, want)
+	}
+	if target, err := os.Readlink(linkPath); err != nil || target != ext {
+		t.Errorf("Readlink=%q err=%v; want %q", target, err, ext)
+	}
+	if _, err := os.Lstat(filepath.Join(store, "UglyName-2024")); err == nil {
+		t.Errorf("basename link also created; want only the named link")
+	}
+	var out2, errOut2 bytes.Buffer
+	if code := run([]string{"pretty"}, &out2, &errOut2); code != 0 || out2.String() != linkPath+"\n" {
+		t.Errorf("run(pretty): code=%d stdout=%q; want 0 and %q", code, out2.String(), linkPath+"\n")
+	}
+}
+
+// run: --name without --link → exit 2, nothing created.
+func TestRunLinkNameFlagWithoutLinkExits2(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--name", "x"}, &out, &errOut); code != 2 {
+		t.Fatalf("run(--name x): code=%d; want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "--name requires --link") {
+		t.Errorf("stderr=%q; want '--name requires --link'", errOut.String())
+	}
+}
+
+// run: --name DISABLES the positional form — every post---link positional is a
+// directory — so two arguments trip the exactly-one check (exit 2) even when
+// the second does not exist on disk (it would otherwise read as a name).
+func TestRunLinkNameFlagDisablesPositionalForm(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "linked")
+	t.Chdir(t.TempDir()) // "no-such-name" must not exist relative to cwd
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"--link", ext, "no-such-name", "--name", "x"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("run(--link d n --name x): code=%d; want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "exactly one --link directory (got 2)") {
+		t.Errorf("stderr=%q; want 'exactly one --link directory (got 2)'", errOut.String())
+	}
+	for _, n := range []string{"x", "no-such-name", "linked"} {
+		if _, err := os.Lstat(filepath.Join(store, n)); err == nil {
+			t.Errorf("symlink %q created; want none", n)
+		}
+	}
+}
+
+// run: --name usage errors — missing value, '='-empty, dashed follower, and
+// invalid names — all exit 2 with nothing on stdout and no symlink made.
+func TestRunLinkNameFlagUsageErrors(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "linked")
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing value", []string{"--link", ext, "--name"}, "requires a value"},
+		{"empty equals", []string{"--link", ext, "--name="}, "requires a value"},
+		{"dashed follower", []string{"--link", ext, "--name", "--check"}, "requires a value"},
+		{"slash", []string{"--link", ext, "--name", "a/b"}, "single visible path component"},
+		{"hidden", []string{"--link", ext, "--name", ".hidden"}, "single visible path component"},
+	}
+	for _, tc := range cases {
+		var out, errOut bytes.Buffer
+		code := run(tc.args, &out, &errOut)
+		if code != 2 {
+			t.Errorf("%s: code=%d; want 2; stderr=%q", tc.name, code, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), tc.want) {
+			t.Errorf("%s: stderr=%q; want it to contain %q", tc.name, errOut.String(), tc.want)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s: stdout=%q; want empty", tc.name, out.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(store, "linked")); err == nil {
+		t.Errorf("symlink created despite usage errors")
+	}
+}
+
+// --- --link <dir> <name> (the positional form) ---
+
+// The 2-argument positional form: a second argument that is not an existing
+// directory NAMES the link (t.Chdir'd fresh temp dir → "renamed" does not
+// exist relative to cwd).
+func TestRunLinkPositionalNameHappyPath(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "UglyName-2024")
+	t.Chdir(t.TempDir())
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"--link", ext, "renamed"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("run(--link %s renamed): code=%d; want 0; stderr=%q", ext, code, errOut.String())
+	}
+	linkPath := filepath.Join(store, "renamed")
+	if got, want := out.String(), linkPath+"\n"; got != want {
+		t.Errorf("stdout=%q; want %q", got, want)
+	}
+	if target, err := os.Readlink(linkPath); err != nil || target != ext {
+		t.Errorf("Readlink=%q err=%v; want %q", target, err, ext)
+	}
+	if _, err := os.Lstat(filepath.Join(store, "UglyName-2024")); err == nil {
+		t.Errorf("basename link also created; want only the named link")
+	}
+	var out2, errOut2 bytes.Buffer
+	if code := run([]string{"renamed"}, &out2, &errOut2); code != 0 || out2.String() != linkPath+"\n" {
+		t.Errorf("run(renamed): code=%d stdout=%q; want 0 and %q", code, out2.String(), linkPath+"\n")
+	}
+}
+
+// A second argument that IS an existing directory is a second SOURCE: both
+// link with their basenames (the batch reading — no name involved).
+func TestRunLinkPositionalNameSecondIsDir(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext1 := mkExtSkill(t, "one")
+	ext2 := mkExtSkill(t, "two")
+
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--link", ext1, ext2}, &out, &errOut); code != 0 {
+		t.Fatalf("run(--link dir dir): code=%d; want 0 (both sources); stderr=%q", code, errOut.String())
+	}
+	want1 := filepath.Join(store, "one") + "\n"
+	want2 := filepath.Join(store, "two") + "\n"
+	if got := out.String(); got != want1+want2 {
+		t.Errorf("stdout=%q; want %q then %q", got, want1, want2)
+	}
+}
+
+// A second argument that is an existing FILE is still a NAME: a file is not
+// a linkable source (runLink step (3a) requires a directory), so name is the
+// only useful reading. Guards the IsDir (not bare-exists) check.
+func TestRunLinkPositionalNameSecondIsFile(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "linked")
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("stray-file", []byte("not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"--link", ext, "stray-file"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("run(--link dir stray-file): code=%d; want 0 (name); stderr=%q", code, errOut.String())
+	}
+	if target, err := os.Readlink(filepath.Join(store, "stray-file")); err != nil || target != ext {
+		t.Errorf("Readlink=%q err=%v; want %q (file arg is a NAME)", target, err, ext)
+	}
+}
+
+// Three or more arguments are ALWAYS all sources — never names — so missing
+// paths among them fail as targets (partial success), not as name errors.
+func TestRunLinkPositionalThreeAllDirs(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "one")
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"--link", ext, "no-such-dir-anywhere", "also-missing"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("run(--link d missing missing): code=%d; want 1 (all dirs, partial success)", code)
+	}
+	if got, want := out.String(), filepath.Join(store, "one")+"\n"; got != want {
+		t.Errorf("stdout=%q; want only the good link %q", got, want)
+	}
+	if !strings.Contains(errOut.String(), "no-such-dir-anywhere") || !strings.Contains(errOut.String(), "also-missing") {
+		t.Errorf("stderr=%q; want both missing dirs named as failed targets", errOut.String())
+	}
+}
+
+// A second argument that is neither an existing directory nor a valid name is
+// a usage error: exit 2, nothing linked. NOTE: "." and ".." are NOT here —
+// they always exist as directories, so the disk-decides rule sends them down
+// the SOURCE branch (normal target validation), never the name branch.
+func TestRunLinkPositionalNameInvalid(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext := mkExtSkill(t, "linked")
+	t.Chdir(t.TempDir())
+	for _, bad := range []string{"a/b", ".hidden", "~/x"} {
+		var out, errOut bytes.Buffer
+		code := run([]string{"--link", ext, bad}, &out, &errOut)
+		if code != 2 {
+			t.Errorf("%q: code=%d; want 2; stderr=%q", bad, code, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "neither an existing directory nor a valid name") {
+			t.Errorf("%q: stderr=%q; want the neither-nor diagnosis", bad, errOut.String())
+		}
+		if out.Len() != 0 {
+			t.Errorf("%q: stdout=%q; want empty", bad, out.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(store, "linked")); err == nil {
+		t.Errorf("symlink created despite usage errors")
+	}
+}
+
+// Re-running the positional form with the same name refreshes (re-points).
+func TestRunLinkPositionalNameRefresh(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("SKILLDOZER_SKILLS_DIR", store)
+	ext1 := mkExtSkill(t, "one")
+	ext2 := mkExtSkill(t, "two")
+	t.Chdir(t.TempDir())
+
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--link", ext1, "fixed"}, &out, &errOut); code != 0 {
+		t.Fatalf("first link: code=%d; stderr=%q", code, errOut.String())
+	}
+	if code := run([]string{"--link", ext2, "fixed"}, &out, &errOut); code != 0 {
+		t.Fatalf("second link (refresh): code=%d; stderr=%q", code, errOut.String())
+	}
+	if target, err := os.Readlink(filepath.Join(store, "fixed")); err != nil || target != ext2 {
+		t.Errorf("Readlink=%q err=%v; want re-pointed to %q", target, err, ext2)
 	}
 }
 

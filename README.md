@@ -128,6 +128,8 @@ skilldozer --check
 # Link one or more external skill directories into the store (no copy; npm-link style, §8.4)
 skilldozer --link ~/projects/agent-browser   # creates <store>/agent-browser -> that dir
 skilldozer --link ~/projects/a ~/projects/b  # batch-link several at once (partial success)
+skilldozer --link ~/projects/MySkill-2024 myskill  # 2nd arg not an existing dir = the link NAME
+skilldozer --link ~/projects/x --name myskill     # escape hatch when 'myskill' IS an existing dir
 
 # Where is the resolved skills directory? (its discovery rule prints to stderr)
 skilldozer --path                        # → /…/skills (stderr: found via sibling of binary)
@@ -153,7 +155,9 @@ and `--all` modes are mutually exclusive — combining any two exits 2, as does
 combining a tag with any of them (a tag resolves one path; those modes inspect
 the whole store). `--link` is another exclusive mode: it collects **one or more**
 directory positionals, so `--link` with nothing after it exits 2 rather than
-linking nothing. The single-value flags — `--store`, `--search`, and `--shell` —
+linking nothing — with one exception: in the two-argument form a second
+positional that is not an existing directory is the link NAME (§8.4). The
+single-value flags — `--store`, `--search`, `--shell`, and `--name` —
 likewise exit 2 when given as the last token with nothing after them, rather than
 guessing a value.
 
@@ -164,8 +168,10 @@ guessing a value.
 `skilldozer --link <dir> [<dir>...]` makes one or more skill directories that live
 **outside** the store available in it, **without copying** — the `npm link` /
 `pip install -e` idiom for skills. Pass `--link` once; every positional after it is a
-directory to link. You point it at any directory containing a `SKILL.md` (or a directory
-of skills), and it creates a symlink `<store>/<basename>` → that directory for each one.
+directory to link — **except the two-argument form**, where a second positional
+that is not an existing directory is the symlink NAME instead (see *Naming the
+link* below). You point it at any directory containing a `SKILL.md` (or a directory
+of skills), and it creates a symlink `<store>/<name>` → that directory for each one.
 Discovery already follows symlinks, so the linked skill resolves by its name exactly like
 a real one:
 
@@ -176,6 +182,14 @@ pi --skill "$(skilldozer agent-browser)"
 
 # Batch-link several at once (the PRD §8.4 headline behavior):
 skilldozer --link ~/projects/agent-browser ~/projects/mdsel ~/projects/agent-builder
+
+# Name the link positionally — the second argument is a name when it is
+# NOT an existing directory (dir too ugly? name it what you'll actually type):
+skilldozer --link ~/projects/MySkill-2024 myskill
+skilldozer myskill                # resolves via <store>/myskill
+
+# Escape hatch — when the name you want IS an existing directory on disk:
+skilldozer --link ~/projects/x --name myskill
 ```
 
 The batch runs with **partial success**: each directory is validated and linked
@@ -185,7 +199,8 @@ failure prints a message to **stderr** naming the offending directory. Exit code
 
 - **`0`** — every directory linked
 - **`1`** — at least one failed (the successful links remain in place)
-- **`2`** — no directory followed `--link` (e.g. `skilldozer --link` or `--link --check`)
+- **`2`** — usage error: no directory followed `--link` (e.g. `skilldozer --link` or
+  `--link --check`), or a bad name (see below)
 
 `~` is expanded and each target is absolutized, so the links stay valid from any
 working directory. Re-running `--link` on the same name **refreshes** an existing
@@ -193,6 +208,29 @@ symlink (re-points it); it **refuses** to overwrite a real file or directory at
 that name (remove it yourself first). It also refuses a target that isn't a
 directory, contains no `SKILL.md`, or is the store itself. The store must already
 be configured (`skilldozer --init`).
+
+**Naming the link.** By default the symlink is named after the linked
+directory's basename. Two ways to override that, both single-source-dir only:
+
+1. **Positional** — `skilldozer --link <dir> <name>`. With exactly two arguments
+   after `--link`, the disk decides what the second one is: an existing
+   **directory** is a second source to batch-link; anything else is the NAME.
+   An existing *file* counts as a name — a link target must be a directory, so
+   a file can only ever be meant as a name. Three or more arguments are always
+   all sources (never names).
+
+2. **`--name <name>`** — the explicit escape hatch for the one case the disk
+   heuristic cannot see: you want the link named `foo` *and* a directory `foo`
+   exists (e.g. in your cwd). With `--name` present, every argument after
+   `--link` is a directory — the positional form is disabled — and exactly one
+   is required. It may appear on either side of `--link`.
+
+Both spellings share the same name rules: a single visible path component
+(no `/`, no leading `.` — discovery skips dot-entries, so a hidden link would
+never resolve). Misuse exits `2` before any symlink is created: a second
+argument that is neither an existing directory nor a valid name, `--name`
+without `--link` or with more than one directory, a missing value, or an
+invalid name.
 
 ## Where skills live
 

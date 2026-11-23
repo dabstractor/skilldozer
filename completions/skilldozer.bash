@@ -37,8 +37,14 @@ _skilldozer_completion() {
     #   --store/--init  -> directory value  -> complete DIRECTORIES via compgen -d.
     #   --link          -> directory value  -> complete DIRECTORIES via compgen -d at EVERY
     #                     position after --link (§8.4 multi-link; see the guard below).
+    #   --name          -> free-text symlink name -> offer NOTHING (like --search).
     #   --shell         -> fixed enum       -> offer "bash zsh fish" via compgen -W.
-    # (--store/--init/--link WANT path completion, unlike --search's free-text -> nothing.)
+    # (--store/--init/--link WANT path completion, unlike --search/--name's free-text -> nothing.)
+
+    # --name's value is a user-chosen symlink NAME: free text, offer NOTHING.
+    # Checked BEFORE the multi-link loop below — otherwise, after `--link d
+    # --name <tab>`, that loop would hijack the value slot and offer DIRECTORIES.
+    [[ "$prev" == "--name" ]] && return 0
 
     # Multi-link directory completion (§8.4 / §14.1 rule 5): once `--link` appears
     # anywhere before the cursor, EVERY following POSITIONAL completes to a directory
@@ -60,7 +66,7 @@ _skilldozer_completion() {
     # Flag completion when the current token starts with '-' (long-form only — decision 20).
     if [[ "$cur" == -* ]]; then
         COMPREPLY=($(compgen -W \
-            "--version --help --path --list --all --file --relative --no-color --search --store --shell --check --init --link --completions" \
+            "--version --help --path --list --all --file --relative --no-color --search --store --shell --check --init --link --name --completions" \
             -- "$cur"))
         return 0
     fi

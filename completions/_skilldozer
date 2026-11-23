@@ -49,11 +49,18 @@ _skilldozer() {
         # --link <dir> (§8.4): like --store/--init, its value is a directory; `:directory:_files`
         # routes the value slot to file/path completion (the external skill dir to link in).
         '--link[Link an external skill directory into the store]:directory:_files'
+        # --name <name> (§8.4): the symlink name a single-dir --link creates (default:
+        # the linked dir's basename). `:name:` marks it value-taking with NO action,
+        # so zsh routes the value slot away from the args state (no tag or directory
+        # completion after it) and offers nothing — free text, the same routing as
+        # --search's `:query:`.
+        '--name[Name the symlink a single-dir --link creates]:name:'
         '--completions[Emit the shell completion script for eval]'
         # `:shell:(bash zsh fish)` routes --shell's value slot to a FIXED enum —
         # offer exactly the three supported shells, nothing else (PRD §14.2). The
-        # third value-routing pattern: --search = free-text (nothing), --store/--init/--link
-        # = path (_files), --shell = closed enum. --shell is advertised (decision D7).
+        # value-routing patterns: --search/--name = free-text (nothing),
+        # --store/--init/--link = path (_files), --shell = closed enum.
+        # --shell is advertised (decision D7).
         '--shell[Force a shell for completion]:shell:(bash zsh fish)'
     )
 

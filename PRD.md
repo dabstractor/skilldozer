@@ -117,7 +117,7 @@ Binary name: **`skilldozer`**. **Every action that is not a skill tag is a `--fl
 | `skilldozer --search <q>` / `-s <q>` | Substring (case-insensitive) search over tag, frontmatter `name`, `description`, and `metadata.keywords`. | Same table format as `--list`, filtered. | `0`; `1` if no matches |
 | `skilldozer --check` | Validate every skill on disk (see §9). | Report: `OK` lines + any `WARN`/`ERROR` lines. | `0` if clean; `1` if any ERROR |
 | `skilldozer --init [<dir>]` | First-run setup (see §8.2): prompt for the skills store dir, create it if missing, write the config, seed a template if empty, validate. Non-interactive: `skilldozer --init <dir>` or `skilldozer --init --store <dir>`. | The configured store path. | `0` on success; `1` on error/cancel |
-| `skilldozer --link <dir> [<dir>...]` | Link one or more external skill directories into the store (see §8.4): pass `--link` **once**, then every following positional is a directory to link. For each, absolutize, validate it is a directory containing at least one `SKILL.md`, then create a symlink `<store>/<basename>` → `<dir>`. An existing symlink at that name is refreshed; a non-symlink (real file/dir) is refused. | One absolute link path per successfully linked directory, in input order, one per line. | `0` if all link; `1` if any fail (successful links are still created — linking is idempotent); `2` if no directory follows `--link` |
+| `skilldozer --link <dir> [<dir>\|<name>] [<dir>...]` | Link one or more external skill directories into the store (see §8.4): pass `--link` **once**, then every following positional is a directory to link — except the two-argument form, where a second positional that is not an existing directory is the link NAME. For each, absolutize, validate it is a directory containing at least one `SKILL.md`, then create a symlink `<store>/<name>` → `<dir>` (`<name>` = basename by default, or the override). An existing symlink at that name is refreshed; a non-symlink (real file/dir) is refused. | One absolute link path per successfully linked directory, in input order, one per line. | `0` if all link; `1` if any fail (successful links are still created — linking is idempotent); `2` usage error — no directory follows `--link`, or a bad name in either spelling |
 | `skilldozer --completions [--shell <name>]` | Emit the completion script for the current (or named) shell to **stdout**, for `eval "$(skilldozer --completions)"`. See §14.6. | The shell's completion script (one text blob). | `0`; `1` if shell undetectable; `2` if `--shell` value unsupported |
 | `skilldozer --path` / `-p` | Where is `skilldozer` looking? | Absolute path of the resolved skills dir. | `0` (`1` if unresolvable) |
 | `skilldozer --help` / `-h` | Usage. | Help text (to stdout). | `0` |
@@ -135,7 +135,7 @@ Binary name: **`skilldozer`**. **Every action that is not a skill tag is a `--fl
 
 - **No arguments and no flag** ⇒ print usage to **stdout**, exit `0`. Bare invocation is **implicit `--help`** (skilldozer has no default action), chosen so `skilldozer | grep …` works — the help must land on the piped stream to be grep-friendly. (`skilldozer --help` / `-h` likewise prints usage to stdout, exit 0.) *(Previously stderr/exit-1 “parity with `get-server-config.sh`”; overridden — §19, decision 17.)*
 - `--help` / `--version` take precedence over everything else.
-- The **mode flags** (`--check`, `--init`, `--link`, `--list`, `--search`, `--all`, `--completions`, `--path`) are mutually exclusive with each other. `--init` accepts an optional positional `<dir>` (the store to adopt); `--link` accepts **one or more** positional directories (see §8.4). All *other* positionals are skill tags, and mixing a `<tag>` with any non-`--link` mode flag is an error (exit 2). (`--link` is the sole mode that **collects** trailing positionals: once `--link` is parsed, every following non-flag token is a directory to link — never a tag — so the bare-positional namespace stays reserved for tags. Pass `--link` at most once.)
+- The **mode flags** (`--check`, `--init`, `--link`, `--list`, `--search`, `--all`, `--completions`, `--path`) are mutually exclusive with each other. `--init` accepts an optional positional `<dir>` (the store to adopt); `--link` accepts **one or more** positional directories (see §8.4 — with the two-argument exception where the second positional is the link NAME when it is not an existing directory; `--name <name>` is the explicit override that disables the positional form). All *other* positionals are skill tags, and mixing a `<tag>` with any non-`--link` mode flag is an error (exit 2). (`--link` is the sole mode that **collects** trailing positionals: once `--link` is parsed, every following non-flag token is a directory to link — never a tag — so the bare-positional namespace stays reserved for tags. Pass `--link` at most once.)
 - **There are no bare-word subcommands.** Because everything that is not a tag is a `--flag`, a skill literally tagged `check`, `init`, or `completions` resolves normally — `skilldozer check` resolves the *tag* `check`, `skilldozer --check` runs validation. This is the namespace-safety guarantee that lets a bare `<tab>` always mean "skills" (§14).
 
 ### 6.4 Error semantics (critical for `$(...)` use)
@@ -146,7 +146,7 @@ Binary name: **`skilldozer`**. **Every action that is not a skill tag is a `--fl
 - Ambiguous tag (a short name matching >1 skill) ⇒ stderr lists the candidate full tags, exit `1`.
 - Skills dir cannot be located / skilldozer is unconfigured ⇒ stderr: `skilldozer is not configured; run \`skilldozer --init\`` (or, if configured but the dir vanished, the concise reason + fix), exit `1`. Bare tag resolution **never** prompts (see §8.2), so `pi --skill "$(skilldozer x)"` fails loudly instead of hanging inside command substitution.
 - `skilldozer --completions` cannot determine the shell (no `--shell`, no `$SKILLDOZER_SHELL`, no usable `$SHELL`) ⇒ stderr: `could not detect shell; pass --shell {bash\|zsh\|fish}`, exit `1`. An unsupported `--shell <name>` value (not bash/zsh/fish) ⇒ stderr error, exit `2`. On success the script goes to **stdout** (for `eval`); nothing else.
-- `skilldozer --link <dir> [<dir>...]` (§8.4): each directory is validated independently — not a directory, the store itself/inside it, or contains no `SKILL.md` ⇒ a stderr line naming that directory; a name collision at `<store>/<name>` with a non-symlink (real file or directory) is refused ⇒ a stderr line naming that directory. Directories are processed in order; each success prints its link path to stdout and each failure prints a stderr line, so a batch can yield **mixed** output (some paths on stdout, some errors on stderr). Exit `1` if **any** directory fails (successful links remain — linking is idempotent, so re-running `--link <failed-dir>` is the fix); the single-directory case reduces to the original guarantee (one bad dir ⇒ nothing on stdout, exit `1`). `--link` presented with **no** following directory at all ⇒ `skilldozer: --link requires at least one path to a skill directory`, exit `2` (nothing on stdout).
+- `skilldozer --link <dir> [<dir>...]` (§8.4): each directory is validated independently — not a directory, the store itself/inside it, or contains no `SKILL.md` ⇒ a stderr line naming that directory; a name collision at `<store>/<name>` with a non-symlink (real file or directory) is refused ⇒ a stderr line naming that directory. Directories are processed in order; each success prints its link path to stdout and each failure prints a stderr line, so a batch can yield **mixed** output (some paths on stdout, some errors on stderr). Exit `1` if **any** directory fails (successful links remain — linking is idempotent, so re-running `--link <failed-dir>` is the fix); the single-directory case reduces to the original guarantee (one bad dir ⇒ nothing on stdout, exit `1`). `--link` presented with **no** following directory at all ⇒ `skilldozer: --link requires at least one path to a skill directory`, exit `2` (nothing on stdout). **Link names** (§8.4): the default is the basename; the two-argument positional form (`--link <dir> <name>`) names the link when the second argument is not an existing directory, and `--name <name>` is the explicit override (exactly one directory; disables the positional form). A bad name in either spelling — `/`, leading `.` (discovery skips dot-entries), a second argument that is neither an existing directory nor a valid name, `--name` without `--link` or with more than one directory, or a missing `--name` value — ⇒ exit `2` before any symlink is created.
 
 ---
 
@@ -234,7 +234,7 @@ Non-interactive: `skilldozer --init <dir>` or `skilldozer --init --store <dir>` 
 
 `skilldozer --path` reports which rule won, on stderr, with one of the labels: `SKILLDOZER_SKILLS_DIR`, `config file`, `sibling of binary`, `ancestor of cwd`. This matters because a bad `SKILLDOZER_SKILLS_DIR` value is silently ignored and falls through — `--path` is the only way to tell which directory actually won. This remains the single most failure-prone area — implement and test it first (see §13 acceptance).
 
-### 8.4 Linking an external skill — `skilldozer --link <dir> [<dir>...]`
+### 8.4 Linking an external skill — `skilldozer --link <dir> [<dir>...] [--name <name>]`
 
 `--link` makes one or more external skill directories available in the store **without copying them** — the `npm link` / `pip install -e` idiom for skills, **batched**. It relies on discovery following symlinks (§7.1: "a skill reachable only through a symlink is discovered and reported under its on-disk link name"), so a linked skill resolves by its link name exactly like a real one.
 
@@ -246,17 +246,39 @@ skilldozer --link ~/projects/agent-browser ~/projects/agent-builder ~/projects/m
 
 links all three in one invocation, printing one absolute link path per success (in input order).
 
+**Link names.** `<name>` defaults to the target's basename. Two overrides, both
+valid with exactly ONE source dir and both sharing the same name rules — a
+single visible path component (no `/`, no leading `.`; separators would escape
+the store and discovery skips dot-entries, so a hidden link would never
+resolve; a violation is a usage error, exit 2, before any symlink is made):
+
+1. **Positional** — `skilldozer --link <dir> <name>`: with EXACTLY two arguments
+   and no `--name`, the disk decides the second argument. An existing
+   **directory** is a second source to batch-link (a link target must be a
+   directory, so that is the only shape where both readings are live); a
+   missing path or an existing FILE is the NAME (a file cannot be a source, so
+   it can only be meant as a name). Three or more arguments are ALWAYS
+   all-dirs — never names. A second argument that is neither an existing
+   directory nor a valid name ⇒ `skilldozer: --link's second argument … is
+   neither an existing directory nor a valid name`, exit `2`.
+2. **`--name <name>`** — the explicit escape hatch for the one case the disk
+   heuristic cannot resolve: the intended name matches an existing directory
+   (e.g. in cwd). With `--name` present the positional form is DISABLED — every
+   post-`--link` positional is a directory — and exactly one is required
+   (order-independent; misuse — no `--link`, multiple dirs, missing value,
+   invalid name — is exit 2).
+
 Behavior:
 
 1. Resolve the store via §8.3 (`skillsdir.Find()`). Unconfigured ⇒ stderr hint, exit `1`.
-2. Collect the link targets: `--link` consumes **every** following positional as a directory (in input order). The `=`-form `--link=<dir>` supplies the first directory; further positionals add to it. **Zero** following directories ⇒ `skilldozer: --link requires at least one path to a skill directory`, exit `2` (nothing on stdout). Pass `--link` at most once.
+2. Collect the link targets: `--link` consumes **every** following positional as a directory (in input order), THEN the two-argument positional-name disambiguation above runs (before the store is resolved): with exactly two arguments and no `--name`, a second that is not an existing directory is the NAME of the single link, not a target. The `=`-form `--link=<dir>` supplies the first directory; further positionals add to it. **Zero** following directories ⇒ `skilldozer: --link requires at least one path to a skill directory`, exit `2` (nothing on stdout). Pass `--link` at most once.
 3. **For each directory, in input order**, absolutize and link:
    1. Absolutize `<dir>` (expand `~`/`~/`, then `filepath.Abs`) so the symlink target is stable regardless of cwd when discovery later follows it.
    2. Validate `<dir>`:
       - Must be an existing directory (else stderr message naming the directory).
       - Must not be the store itself or live inside it — linking the store into itself is a no-op/footgun (else stderr message naming the directory).
       - Must contain at least one `SKILL.md` at any depth (`HasSkillMD`) — a single skill OR a directory of skills (else stderr message naming the directory).
-   3. Link name = `filepath.Base(<dir>)`; link path = `<store>/<name>`.
+   3. Link name = the override (`--name` flag or the positional second argument — possible only when exactly ONE target remains), else `filepath.Base(<dir>)`; link path = `<store>/<name>`.
    4. Conflict handling at the link path:
       - Nothing exists ⇒ create the symlink.
       - An existing **symlink** ⇒ **refresh** (remove + recreate), matching the `install.sh` precedent (§12.1 step 5: "If a symlink already exists, refresh it"). A symlink is a pointer the user manages; re-pointing it is not data loss.
@@ -264,7 +286,7 @@ Behavior:
    5. On success: print the link path (`<store>/<name>`) to stdout; print `Linked <linkPath> -> <absTarget>` plus which §8.3 store rule won to stderr.
 4. **Exit code and partial success.** Processing is **not** atomic: a directory that validates is linked before the next one is even checked, so a batch can leave some symlinks created and others not. Each success prints one path to stdout; each failure prints one line to stderr. Exit `0` only if **every** directory linked; exit `1` if **any** failed (the successful links remain in place — linking is idempotent, so re-running `--link <only-the-failed-dir>` is the documented fix). This mirrors the `ln`/`git add` multi-target convention and reduces to the original single-directory guarantee as the degenerate n=1 batch (one bad dir ⇒ nothing on stdout, exit `1`).
 
-`--link` is a mode (mutually exclusive with all other modes, §6.3). It is the sole mode that **collects** trailing positionals: once `--link` is parsed, every following non-flag token is a directory to link (never a tag), so the bare-positional namespace stays reserved for tags (§6.1). `--link=<dir>` is the `=`-form (supplies the first directory); `--link` with no following directory ⇒ exit `2`. No short form is advertised (matching `--store`/`--init`/`--check`/`--completions`).
+`--link` is a mode (mutually exclusive with all other modes, §6.3). It is the sole mode that **collects** trailing positionals: once `--link` is parsed, every following non-flag token is a directory to link (never a tag, except the two-argument name form above), so the bare-positional namespace stays reserved for tags (§6.1). `--link=<dir>` is the `=`-form (supplies the first directory); `--link` with no following directory ⇒ exit `2`. No short form is advertised (matching `--store`/`--init`/`--check`/`--completions`). `--name <name>` is a link modifier (never a mode): value-taking (`--name=x` also valid), order-independent relative to `--link`, and exit `2` without `--link`, with more than one `--link` argument, with a missing value, or with an invalid name.
 
 Examples:
 
@@ -277,6 +299,13 @@ pi --skill "$(skilldozer agent-browser)"
 # Link several at once — one --link, then the directories
 skilldozer --link ~/projects/agent-browser ~/projects/agent-builder ~/projects/mdsel
 # stdout: one absolute link path per success, in input order
+
+# Name the link positionally (2nd arg not an existing directory)
+skilldozer --link ~/projects/MySkill-2024 myskill
+skilldozer myskill                # resolves via <store>/myskill
+
+# Escape hatch: the name you want IS an existing directory
+skilldozer --link ~/projects/x --name myskill
 ```
 
 ---
